@@ -18,14 +18,15 @@ for(let layer of [planIGN,photo])layer.on('load',()=>{if(map.hasLayer(layer)&&![
 new ResizeObserver(()=>{map.invalidateSize();if(!active)fit()}).observe($('area'))
 const overlay=L.layerGroup().addTo(map),live=L.layerGroup().addTo(map)
 let rows=[],sample=false,mode=0,hiddenIds=new Set(),shown=[],account='local',busy=false,active=false
+let removedExamples=[]
 const examples=demos.map(([name,sec,points],i)=>({id:'demo'+i,name:'Montpellier → '+name,sec,t:Date.UTC(2026,11,18-i*2,9),segs:[points],color:i}))
 function reset(){hiddenIds.clear();for(let x of ['search','from','to'])$(x).value='';$('range').hidden=true}
 function fit(a=shown){if(a.length)map.fitBounds(L.latLngBounds(a.flatMap(r=>r.segs.flat())),{paddingTopLeft:[32,66],paddingBottomRight:[40,45],maxZoom:16,animate:false})}
 function render(center=false){
  overlay.clearLayers()
- let filtered=(sample?examples:rows.filter(r=>!r.deleted)).filter(r=>r.name.toLowerCase().includes($('search').value.toLowerCase())&&(!$('from').value||day(r.t)>=$('from').value)&&(!$('to').value||r.t&&day(r.t)<=$('to').value)).sort((a,b)=>b.t-a.t)
+ let filtered=(sample?examples.filter(x=>!removedExamples.includes(x.id)):rows.filter(r=>!r.deleted)).filter(r=>r.name.toLowerCase().includes($('search').value.toLowerCase())&&(!$('from').value||day(r.t)>=$('from').value)&&(!$('to').value||r.t&&day(r.t)<=$('to').value)).sort((a,b)=>b.t-a.t)
  shown=filtered.filter(r=>!hiddenIds.has(r.id))
- $('list').replaceChildren();$('source').hidden=!sample;$('demo').textContent=sample?'Mes trajets':'Exemples'
+ $('list').replaceChildren();$('source').hidden=!sample;$('restore').hidden=!removedExamples.length;$('demo').textContent=sample?'Mes trajets':'Exemples'
  $('all').textContent=shown.length?'Masquer':'Afficher'
  $('count').textContent=shown.length+' / '+filtered.length+' visibles'
  $('gpx').disabled=!shown.length;$('json').disabled=sample||!rows.some(r=>!r.deleted)
@@ -51,19 +52,37 @@ function render(center=false){
  for(let [p,label] of [[r.segs[0][0],'Départ'],[r.segs.at(-1).at(-1),'Arrivée']])L.circleMarker(p,{radius:6,color:'white',weight:2,fillColor:c,fillOpacity:1}).addTo(overlay).bindTooltip(label+' · '+esc(r.name)).on('click',()=>detail(r))
  }}
  if(heat.length)L.heatLayer(heat,{radius:14,blur:12,maxZoom:13,minOpacity:.32}).addTo(overlay)
- if(!filtered.length)$('list').textContent='Aucun trajet. Importez un GPX ou ouvrez les exemples.'
+ if(!filtered.length)$('list').textContent=sample?'Aucun exemple affiché. Vérifiez les filtres ou restaurez les exemples.':'Aucun trajet. Importez un GPX ou ouvrez les exemples.'
  $('stats').innerHTML=[[shown.length,'Trajets'],[km(total),'Distance'],[duration(time),shown.some(r=>r.sec==null)?'Durée connue':'Durée']].map(([v,k])=>'<div><b>'+v+'</b><small>'+k+'</small></div>').join('')
  if(center)fit()
 }
 function detail(r){
  let d=distance(r.segs)
- box(r.name,'<p>'+date(r.t)+' · '+km(d)+' · '+duration(r.sec)+'</p>'+(r.sec?'<p>Moyenne sur la durée totale · '+Math.round(d*3600/r.sec)+' km/h</p>':'')+'<button id="one">Exporter en GPX</button><button id="solo">Afficher uniquement ce trajet</button>'+(sample?'':'<input id="name" maxlength="140" value="'+esc(r.name)+'"><button id="rename">Renommer</button><button id="remove" class="stop">Supprimer</button>'))
+ box(r.name,'<p>'+date(r.t)+' · '+km(d)+' · '+duration(r.sec)+'</p>'+(r.sec?'<p>Moyenne sur la durée totale · '+Math.round(d*3600/r.sec)+' km/h</p>':'')+'<button id="one">Exporter en GPX</button><button id="solo">Afficher uniquement ce trajet</button>'+(sample?'':'<input id="name" maxlength="140" value="'+esc(r.name)+'"><button id="rename">Renommer</button>')+'<button id="remove" class="stop">Supprimer ce trajet</button>')
  $('solo').onclick=()=>{modal.close();hiddenIds=new Set((sample?examples:rows).filter(x=>x.id!==r.id).map(x=>x.id));render(true)}
  $('one').onclick=()=>exportGPX([r])
  if(!sample){
  $('rename').onclick=()=>{let name=$('name').value.trim();if(name){modal.close();change({...r,name})}}
- $('remove').onclick=()=>{if(confirm('Supprimer ce trajet sur tous les appareils synchronisés ?')){modal.close();change({id:r.id,deleted:true})}}
- }}
+ }
+ const example=sample
+ $('remove').onclick=async()=>{
+  const scope=example?'Cet exemple pourra être restauré sur cet appareil.':session?'La suppression sera synchronisée sur vos appareils.':'Ce trajet sera supprimé du carnet local.'
+  if(!confirm('Supprimer « '+r.name+' » ?\n'+scope))return
+  modal.close()
+  if(example){
+   const next=[...removedExamples,r.id]
+   await db.set('removed-'+storeKey(),next)
+   removedExamples=next
+   render()
+  }else await change({id:r.id,deleted:true})
+  note('Trajet supprimé')
+ }
+}
+$('restore').onclick=async()=>{
+ await db.del('removed-'+storeKey())
+ removedExamples=[]
+ reset();render(true)
+}
 $('demo').onclick=()=>{sample=!sample;reset();render(true)}
 $('all').onclick=()=>{if(shown.length)shown.forEach(r=>hiddenIds.add(r.id));else hiddenIds.clear();render(true)}
 $('fit').onclick=()=>fit()
@@ -192,6 +211,7 @@ $('record').onclick=async()=>{
 }
 async function init(){
  if(client){session=(await client.auth.getSession()).data.session;if(session)account=session.user.id;else $('cloud').textContent='Connexion'}
+ removedExamples=await db.get("removed-"+storeKey())||[]
  rows=await db.get(storeKey())||[]
  sample=!session&&!rows.length;render(true)
  let d=await db.get('pending-'+storeKey())
