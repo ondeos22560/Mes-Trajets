@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Mes Trajets</string>
+    <string name="title_activity_main">Mes Trajets</string>
+    <string name="package_name">fr.mestrajets.carnet</string>
+    <string name="custom_url_scheme">fr.mestrajets.carnet</string>
+</resources>
